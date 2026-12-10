@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"dbear/internal/connection"
@@ -50,12 +51,12 @@ var dumpCmd = &cobra.Command{
 		if outputPath == "" {
 			timestamp := time.Now().Format("20060102_150405")
 			extension := transfer.DumpFileExtension(sourceConn.Type)
-			outputPath = fmt.Sprintf("dump_%s_%s%s", sourceName, timestamp, extension)
+			outputPath = fmt.Sprintf("dump_%s_%s%s", filepath.Base(sourceName), timestamp, extension)
 		}
 
 		schemas := parseCommaSeparatedSchemas(dumpSchemas)
 		result, err := ui.RunWithSpinner("Dumping database...", func() (interface{}, error) {
-			return transfer.Dump(*sourceConn, schemas)
+			return transfer.DumpContext(cmd.Context(), *sourceConn, schemas)
 		})
 		if err != nil {
 			return fmt.Errorf("dump failed: %w", err)

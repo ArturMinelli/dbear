@@ -1,11 +1,7 @@
 package ui
 
 import (
-	"dbear/internal/config"
 	"dbear/internal/importer"
-	"fmt"
-
-	"github.com/charmbracelet/huh"
 )
 
 const (
@@ -15,180 +11,45 @@ const (
 
 // ImportEnvForm presents an interactive form to collect import configuration
 func ImportEnvForm() (*importer.EnvImportOptions, error) {
-	var connectionName string
-	var importMethod string
-	var databaseType string
-	var connectionStringKey string
-	var hostKey string
-	var portKey string
-	var databaseKey string
-	var usernameKey string
-	var passwordKey string
-
-	// Step 1: Connection name
-	nameForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewInput().
-				Title("Connection Name").
-				Description("Enter a unique name for this connection").
-				Value(&connectionName).
-				Validate(func(s string) error {
-					if s == "" {
-						return fmt.Errorf("connection name is required")
-					}
-					return nil
-				}),
-		),
-	).WithTheme(huh.ThemeCharm())
-
-	if err := nameForm.Run(); err != nil {
-		return nil, fmt.Errorf("failed to get connection name: %w", err)
+	isCS := func(v map[string]string) bool { return v["method"] == importMethodConnectionString }
+	isMV := func(v map[string]string) bool { return v["method"] == importMethodMultipleVars }
+	keyField := func(key, label, hint, def string) *field {
+		return &field{key: key, label: label, hint: hint + " (default: " + def + ")", placeholder: def, visible: isMV}
 	}
 
-	// Step 2: Import method selection
-	methodForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Import Method").
-				Description("How is the connection configured in your .env file?").
-				Options(
-					huh.NewOption("Connection String (single env variable)", importMethodConnectionString),
-					huh.NewOption("Multiple Variables (separate keys for host, port, etc.)", importMethodMultipleVars),
-				).
-				Value(&importMethod),
-		),
-	).WithTheme(huh.ThemeCharm())
-
-	if err := methodForm.Run(); err != nil {
-		return nil, fmt.Errorf("failed to get import method: %w", err)
+	vals, err := runForm("Import from .env", "create a connection from env variables", []*field{
+		{key: "name", label: "Name", hint: "A unique name for this connection", required: true},
+		{key: "method", label: "Method", hint: "How is the connection configured in your .env file?", options: []opt{
+			{"Connection string (one variable)", importMethodConnectionString},
+			{"Multiple variables (host, port, ...)", importMethodMultipleVars},
+		}},
+		{key: "csKey", label: "String key", hint: "Variable holding the connection string, e.g. DATABASE_URL", placeholder: "DATABASE_URL", required: true, visible: isCS},
+		{key: "csType", label: "Type", hint: "Optional: auto-detect from the connection string", visible: isCS,
+			options: append([]opt{{"Auto-detect", ""}}, dbTypeOpts...)},
+		{key: "type", label: "Type", hint: "Select the database type", visible: isMV, options: dbTypeOpts},
+		keyField("host", "Host key", "Variable for the host", "DB_HOST"),
+		keyField("port", "Port key", "Variable for the port", "DB_PORT"),
+		keyField("database", "Database key", "Variable for the database name", "DB_DATABASE"),
+		keyField("username", "User key", "Variable for the username", "DB_USERNAME"),
+		keyField("password", "Password key", "Variable for the password", "DB_PASSWORD"),
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	// Step 3: Configuration based on method
-	if importMethod == importMethodConnectionString {
-		// Connection string method
-		connStringForm := huh.NewForm(
-			huh.NewGroup(
-				huh.NewInput().
-					Title("Connection String Key").
-					Description("The environment variable name containing the connection string (e.g., DATABASE_URL)").
-					Value(&connectionStringKey).
-					Placeholder("DATABASE_URL").
-					Validate(func(s string) error {
-						if s == "" {
-							return fmt.Errorf("connection string key is required")
-						}
-						return nil
-					}),
-				huh.NewSelect[string]().
-					Title("Database Type").
-					Description("Database type (optional - can be inferred from connection string)").
-					Options(
-						huh.NewOption("Auto-detect from connection string", ""),
-						huh.NewOption("PostgreSQL", config.TypePostgreSQL),
-						huh.NewOption("MySQL", config.TypeMySQL),
-						huh.NewOption("SQLite", config.TypeSQLite),
-					).
-					Value(&databaseType),
-			),
-		).WithTheme(huh.ThemeCharm())
-
-		if err := connStringForm.Run(); err != nil {
-			return nil, fmt.Errorf("failed to get connection string configuration: %w", err)
+	def := func(k, d string) string {
+		if vals[k] == "" {
+			return d
 		}
+		return vals[k]
+	}
+	opts := importer.EnvImportOptions{ImportOptions: importer.ImportOptions{ConnectionName: vals["name"], DatabaseType: vals["csType"]}}
+	if vals["method"] == importMethodConnectionString {
+		opts.ConnectionStringKey = vals["csKey"]
 	} else {
-		// Multiple variables method
-		// First get database type (required)
-		dbTypeForm := huh.NewForm(
-			huh.NewGroup(
-				huh.NewSelect[string]().
-					Title("Database Type").
-					Description("Select the database type").
-					Options(
-						huh.NewOption("PostgreSQL", config.TypePostgreSQL),
-						huh.NewOption("MySQL", config.TypeMySQL),
-						huh.NewOption("SQLite", config.TypeSQLite),
-					).
-					Value(&databaseType).
-					Validate(func(s string) error {
-						if s == "" {
-							return fmt.Errorf("database type is required")
-						}
-						return nil
-					}),
-			),
-		).WithTheme(huh.ThemeCharm())
-
-		if err := dbTypeForm.Run(); err != nil {
-			return nil, fmt.Errorf("failed to get database type: %w", err)
-		}
-
-		// Then get the env variable keys
-		keysForm := huh.NewForm(
-			huh.NewGroup(
-				huh.NewInput().
-					Title("Host Key").
-					Description("Environment variable name for database host").
-					Value(&hostKey).
-					Placeholder("DB_HOST"),
-				huh.NewInput().
-					Title("Port Key").
-					Description("Environment variable name for database port").
-					Value(&portKey).
-					Placeholder("DB_PORT"),
-				huh.NewInput().
-					Title("Database Key").
-					Description("Environment variable name for database name").
-					Value(&databaseKey).
-					Placeholder("DB_DATABASE"),
-				huh.NewInput().
-					Title("Username Key").
-					Description("Environment variable name for database username").
-					Value(&usernameKey).
-					Placeholder("DB_USERNAME"),
-				huh.NewInput().
-					Title("Password Key").
-					Description("Environment variable name for database password").
-					Value(&passwordKey).
-					Placeholder("DB_PASSWORD"),
-			),
-		).WithTheme(huh.ThemeCharm())
-
-		if err := keysForm.Run(); err != nil {
-			return nil, fmt.Errorf("failed to get environment variable keys: %w", err)
-		}
-
-		// Set defaults if empty
-		if hostKey == "" {
-			hostKey = "DB_HOST"
-		}
-		if portKey == "" {
-			portKey = "DB_PORT"
-		}
-		if databaseKey == "" {
-			databaseKey = "DB_DATABASE"
-		}
-		if usernameKey == "" {
-			usernameKey = "DB_USERNAME"
-		}
-		if passwordKey == "" {
-			passwordKey = "DB_PASSWORD"
-		}
+		opts.DatabaseType = vals["type"]
+		opts.HostKey, opts.PortKey, opts.DatabaseKey = def("host", "DB_HOST"), def("port", "DB_PORT"), def("database", "DB_DATABASE")
+		opts.UsernameKey, opts.PasswordKey = def("username", "DB_USERNAME"), def("password", "DB_PASSWORD")
 	}
-
-	// Build and return options
-	options := importer.EnvImportOptions{
-		ImportOptions: importer.ImportOptions{
-			ConnectionName: connectionName,
-			DatabaseType:   databaseType,
-		},
-		ConnectionStringKey: connectionStringKey,
-		HostKey:             hostKey,
-		PortKey:             portKey,
-		DatabaseKey:         databaseKey,
-		UsernameKey:         usernameKey,
-		PasswordKey:         passwordKey,
-	}
-
-	return &options, nil
+	return &opts, nil
 }
-

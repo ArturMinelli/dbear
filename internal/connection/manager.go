@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"fmt"
 	"sort"
 
 	"dbear/internal/config"
@@ -17,6 +18,13 @@ func NewManager(configManager config.Manager) *Manager {
 }
 
 func (m *Manager) Create(conn config.Connection) error {
+	if conn.Name == "" {
+		return fmt.Errorf("connection name is required")
+	}
+	if !config.IsValidType(conn.Type) {
+		return fmt.Errorf("invalid database type: %s", conn.Type)
+	}
+
 	cfg, err := m.configManager.Load()
 	if err != nil {
 		return err

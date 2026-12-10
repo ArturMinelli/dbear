@@ -1,119 +1,87 @@
 package transfer
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"dbear/internal/config"
-	_ "github.com/go-sql-driver/mysql"
+
+	"github.com/go-sql-driver/mysql"
 	_ "github.com/lib/pq"
 )
 
+const versionTimeout = 15 * time.Second
+
+var pgVersionRe = regexp.MustCompile(`PostgreSQL (\d+)\.(\d+)`)
+
 func DetectVersion(conn config.Connection) (string, error) {
+	return DetectVersionContext(context.Background(), conn)
+}
+
+func DetectVersionContext(ctx context.Context, conn config.Connection) (string, error) {
 	switch conn.Type {
 	case config.TypePostgreSQL:
-		return detectPostgreSQLVersion(conn)
+		return queryVersion(ctx, "postgres", pgDSN(conn), "SELECT version()", extractPostgreSQLMajorVersion)
 	case config.TypeMySQL:
-		return detectMySQLVersion(conn)
+		return queryVersion(ctx, "mysql", mysqlDSN(conn), "SELECT VERSION()", extractMySQLMajorVersion)
 	case config.TypeSQLite:
-		return detectSQLiteVersion(conn)
+		return "native", nil
 	default:
 		return "unknown", fmt.Errorf("unsupported database type: %s", conn.Type)
 	}
 }
 
-func detectPostgreSQLVersion(conn config.Connection) (string, error) {
-	dsn := fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-		conn.Host,
-		conn.Port,
-		conn.Username,
-		conn.Password,
-		conn.Database,
-	)
+// pgDSN builds a URL DSN so values with spaces/quotes are escaped correctly.
+func pgDSN(conn config.Connection) string {
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(conn.Username, conn.Password),
+		Host:     fmt.Sprintf("%s:%d", conn.Host, conn.Port),
+		Path:     "/" + conn.Database,
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
+}
 
-	db, err := sql.Open("postgres", dsn)
+func mysqlDSN(conn config.Connection) string {
+	c := mysql.NewConfig()
+	c.User, c.Passwd, c.DBName = conn.Username, conn.Password, conn.Database
+	c.Net, c.Addr = "tcp", fmt.Sprintf("%s:%d", conn.Host, conn.Port)
+	return c.FormatDSN()
+}
+
+func queryVersion(ctx context.Context, driver, dsn, query string, extract func(string) string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return "", fmt.Errorf("failed to connect: %w", err)
 	}
 	defer db.Close()
 
 	var version string
-	err = db.QueryRow("SELECT version()").Scan(&version)
-	if err != nil {
+	if err := db.QueryRowContext(ctx, query).Scan(&version); err != nil {
 		return "", fmt.Errorf("failed to query version: %w", err)
 	}
 
-	majorVersion := extractPostgreSQLMajorVersion(version)
-	if majorVersion == "" {
-		return "latest", nil
+	if major := extract(version); major != "" {
+		return major, nil
 	}
-
-	return majorVersion, nil
-}
-
-func detectMySQLVersion(conn config.Connection) (string, error) {
-	dsn := fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/%s",
-		conn.Username,
-		conn.Password,
-		conn.Host,
-		conn.Port,
-		conn.Database,
-	)
-
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		return "", fmt.Errorf("failed to connect: %w", err)
-	}
-	defer db.Close()
-
-	var version string
-	err = db.QueryRow("SELECT VERSION()").Scan(&version)
-	if err != nil {
-		return "", fmt.Errorf("failed to query version: %w", err)
-	}
-
-	majorVersion := extractMySQLMajorVersion(version)
-	if majorVersion == "" {
-		return "latest", nil
-	}
-
-	return majorVersion, nil
-}
-
-func detectSQLiteVersion(conn config.Connection) (string, error) {
-	return "native", nil
+	return "latest", nil
 }
 
 func extractPostgreSQLMajorVersion(version string) string {
-	re := regexp.MustCompile(`PostgreSQL (\d+)\.(\d+)`)
-	matches := re.FindStringSubmatch(version)
-	if len(matches) < 2 {
+	m := pgVersionRe.FindStringSubmatch(version)
+	if len(m) < 2 {
 		return ""
 	}
-
-	major := matches[1]
-
-	if major == "15" || major == "16" {
-		return major
-	}
-
-	if major == "14" {
-		return "14"
-	}
-
-	if major == "13" {
-		return "13"
-	}
-
-	if major == "12" {
-		return "12"
-	}
-
-	return major
+	return m[1]
 }
 
 func extractMySQLMajorVersion(version string) string {
@@ -121,43 +89,29 @@ func extractMySQLMajorVersion(version string) string {
 	if len(parts) < 2 {
 		return ""
 	}
+	major, minor := parts[0], parts[1]
 
-	major := parts[0]
-	minor := parts[1]
-
-	if major == "8" {
+	switch major {
+	case "8":
 		return "8.0"
-	}
-
-	if major == "5" {
+	case "5":
 		if strings.HasPrefix(minor, "7") {
 			return "5.7"
 		}
 		return "5.6"
 	}
-
-	return fmt.Sprintf("%s.%s", major, minor)
+	return major + "." + minor
 }
 
 func GetDockerImage(dbType, version string) string {
-	if version == "latest" || version == "" {
-		if dbType == config.TypePostgreSQL {
-			return "postgres:latest"
-		}
-		if dbType == config.TypeMySQL {
-			return "mysql:latest"
-		}
-		return ""
+	if version == "" {
+		version = "latest"
 	}
-
-	if dbType == config.TypePostgreSQL {
-		return fmt.Sprintf("postgres:%s", version)
+	switch dbType {
+	case config.TypePostgreSQL:
+		return "postgres:" + version
+	case config.TypeMySQL:
+		return "mysql:" + version
 	}
-
-	if dbType == config.TypeMySQL {
-		return fmt.Sprintf("mysql:%s", version)
-	}
-
 	return ""
 }
-

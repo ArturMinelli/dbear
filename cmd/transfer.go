@@ -93,7 +93,7 @@ var transferCmd = &cobra.Command{
 
 		schemas := parseCommaSeparatedSchemas(transferSchemas)
 		_, err = ui.RunWithSpinner("Transferring data...", func() (interface{}, error) {
-			return nil, transfer.Transfer(*sourceConn, *destConn, schemas)
+			return nil, transfer.TransferContext(cmd.Context(), *sourceConn, *destConn, schemas)
 		})
 		if err != nil {
 			return fmt.Errorf("transfer failed: %w", err)

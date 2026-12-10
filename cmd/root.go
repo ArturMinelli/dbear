@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"context"
+	"os/signal"
+	"syscall"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +39,8 @@ func initConfig() {
 }
 
 func Execute() error {
-	return rootCmd.Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return rootCmd.ExecuteContext(ctx)
 }
 

@@ -2,38 +2,26 @@ package transfer
 
 import (
 	"bytes"
-	"fmt"
-	"os/exec"
+	"context"
 
 	"dbear/internal/config"
 )
 
 func DumpSQLite(conn config.Connection) ([]byte, error) {
-	cmd := exec.Command("sqlite3", conn.Database, ".dump")
+	return DumpSQLiteContext(context.Background(), conn)
+}
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("sqlite dump failed: %w, stderr: %s", err, stderr.String())
-	}
-
-	return stdout.Bytes(), nil
+func DumpSQLiteContext(ctx context.Context, conn config.Connection) ([]byte, error) {
+	return run(newCmd(ctx, "sqlite3", conn.Database, ".dump"), "sqlite dump")
 }
 
 func RestoreSQLite(conn config.Connection, dumpData []byte) error {
-	cmd := exec.Command("sqlite3", conn.Database)
-	cmd.Stdin = bytes.NewReader(dumpData)
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("sqlite restore failed: %w, stderr: %s", err, stderr.String())
-	}
-
-	return nil
+	return RestoreSQLiteContext(context.Background(), conn, dumpData)
 }
 
+func RestoreSQLiteContext(ctx context.Context, conn config.Connection, dumpData []byte) error {
+	cmd := newCmd(ctx, "sqlite3", conn.Database)
+	cmd.Stdin = bytes.NewReader(dumpData)
+	_, err := run(cmd, "sqlite restore")
+	return err
+}

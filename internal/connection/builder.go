@@ -2,7 +2,9 @@ package connection
 
 import (
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 
 	"dbear/internal/config"
 )
@@ -20,27 +22,19 @@ func BuildConnectionString(conn config.Connection) (string, error) {
 	}
 }
 
-func buildPostgreSQLString(conn config.Connection) string {
-	user := url.UserPassword(conn.Username, conn.Password)
+func buildURL(scheme string, conn config.Connection) string {
 	u := &url.URL{
-		Scheme: "postgres",
-		User:   user,
-		Host:   fmt.Sprintf("%s:%d", conn.Host, conn.Port),
+		Scheme: scheme,
+		User:   url.UserPassword(conn.Username, conn.Password),
+		Host:   net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port)),
 		Path:   conn.Database,
 	}
 	return u.String()
 }
 
-func buildMySQLString(conn config.Connection) string {
-	user := url.UserPassword(conn.Username, conn.Password)
-	u := &url.URL{
-		Scheme: "mysql",
-		User:   user,
-		Host:   fmt.Sprintf("%s:%d", conn.Host, conn.Port),
-		Path:   conn.Database,
-	}
-	return u.String()
-}
+func buildPostgreSQLString(conn config.Connection) string { return buildURL("postgres", conn) }
+
+func buildMySQLString(conn config.Connection) string { return buildURL("mysql", conn) }
 
 func buildSQLiteString(conn config.Connection) string {
 	return fmt.Sprintf("sqlite://%s", conn.Database)

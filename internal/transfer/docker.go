@@ -2,148 +2,122 @@ package transfer
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
+	"syscall"
+	"time"
 
 	"dbear/internal/config"
 )
 
-func DumpDatabase(conn config.Connection, dockerImage string, schemas []string) ([]byte, error) {
-	var dumpCmd *exec.Cmd
+// newCmd builds a command that is interrupted (SIGINT) when ctx is cancelled,
+// so docker can stop and remove (--rm) its container.
+func newCmd(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
+	cmd.WaitDelay = 10 * time.Second
+	return cmd
+}
 
-	if conn.Type == config.TypePostgreSQL {
-		dumpCmd = buildPostgreSQLDumpCommand(conn, dockerImage, schemas)
-	} else if conn.Type == config.TypeMySQL {
-		dumpCmd = buildMySQLDumpCommand(conn, dockerImage)
-	} else {
-		return nil, fmt.Errorf("unsupported database type for docker dump: %s", conn.Type)
+// run executes cmd capturing stdout; stderr is included in the error.
+func run(cmd *exec.Cmd, what string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s failed: %w, stderr: %s", what, err, stderr.String())
 	}
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	dumpCmd.Stdout = &stdout
-	dumpCmd.Stderr = &stderr
-
-	if err := dumpCmd.Run(); err != nil {
-		return nil, fmt.Errorf("docker dump failed: %w, stderr: %s", err, stderr.String())
-	}
-
 	return stdout.Bytes(), nil
 }
 
-func RestoreDatabase(conn config.Connection, dockerImage string, dumpData []byte) error {
-	var restoreCmd *exec.Cmd
+// dockerCmd runs `docker run` for image with the given tool args. Secrets travel
+// only through env vars: `-e NAME` (no value) makes docker read it from our
+// environment, so they never appear in the process argument list.
+func dockerCmd(ctx context.Context, image string, stdin []byte, env map[string]string, tool ...string) *exec.Cmd {
+	args := []string{"run", "--rm", "--network", "host"}
+	if stdin != nil {
+		args = append(args, "-i")
+	}
+	cmdEnv := os.Environ()
+	for k, v := range env {
+		args = append(args, "-e", k)
+		cmdEnv = append(cmdEnv, k+"="+v)
+	}
+	args = append(args, image)
+	args = append(args, tool...)
 
-	if conn.Type == config.TypePostgreSQL {
-		restoreCmd = buildPostgreSQLRestoreCommand(conn, dockerImage, dumpData)
-	} else if conn.Type == config.TypeMySQL {
-		restoreCmd = buildMySQLRestoreCommand(conn, dockerImage, dumpData)
-	} else {
+	cmd := newCmd(ctx, "docker", args...)
+	cmd.Env = cmdEnv
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	return cmd
+}
+
+func pgEnv(conn config.Connection) map[string]string {
+	return map[string]string{
+		"PGHOST":     conn.Host,
+		"PGPORT":     strconv.Itoa(conn.Port),
+		"PGUSER":     conn.Username,
+		"PGPASSWORD": conn.Password,
+		"PGDATABASE": conn.Database,
+	}
+}
+
+func mysqlEnv(conn config.Connection) map[string]string {
+	return map[string]string{"MYSQL_PWD": conn.Password}
+}
+
+func mysqlArgs(tool string, conn config.Connection) []string {
+	return []string{tool, "-h", conn.Host, "-P", strconv.Itoa(conn.Port), "-u", conn.Username, "--", conn.Database}
+}
+
+func DumpDatabase(conn config.Connection, dockerImage string, schemas []string) ([]byte, error) {
+	return DumpDatabaseContext(context.Background(), conn, dockerImage, schemas)
+}
+
+func DumpDatabaseContext(ctx context.Context, conn config.Connection, dockerImage string, schemas []string) ([]byte, error) {
+	var cmd *exec.Cmd
+	switch conn.Type {
+	case config.TypePostgreSQL:
+		cmd = buildPostgreSQLDumpCommand(ctx, conn, dockerImage, schemas)
+	case config.TypeMySQL:
+		cmd = dockerCmd(ctx, dockerImage, nil, mysqlEnv(conn), mysqlArgs("mysqldump", conn)...)
+	default:
+		return nil, fmt.Errorf("unsupported database type for docker dump: %s", conn.Type)
+	}
+	return run(cmd, "docker dump")
+}
+
+func RestoreDatabase(conn config.Connection, dockerImage string, dumpData []byte) error {
+	return RestoreDatabaseContext(context.Background(), conn, dockerImage, dumpData)
+}
+
+func RestoreDatabaseContext(ctx context.Context, conn config.Connection, dockerImage string, dumpData []byte) error {
+	if dumpData == nil {
+		dumpData = []byte{} // non-nil so dockerCmd adds -i
+	}
+	var cmd *exec.Cmd
+	switch conn.Type {
+	case config.TypePostgreSQL:
+		cmd = dockerCmd(ctx, dockerImage, dumpData, pgEnv(conn),
+			"pg_restore", "--no-owner", "--no-acl", "--disable-triggers", "--dbname="+conn.Database)
+	case config.TypeMySQL:
+		cmd = dockerCmd(ctx, dockerImage, dumpData, mysqlEnv(conn), mysqlArgs("mysql", conn)...)
+	default:
 		return fmt.Errorf("unsupported database type for docker restore: %s", conn.Type)
 	}
-
-	var stderr bytes.Buffer
-	restoreCmd.Stderr = &stderr
-
-	if err := restoreCmd.Run(); err != nil {
-		return fmt.Errorf("docker restore failed: %w, stderr: %s", err, stderr.String())
-	}
-
-	return nil
+	_, err := run(cmd, "docker restore")
+	return err
 }
 
-func buildPostgreSQLDumpCommand(conn config.Connection, dockerImage string, schemas []string) *exec.Cmd {
-	env := []string{
-		fmt.Sprintf("PGHOST=%s", conn.Host),
-		fmt.Sprintf("PGPORT=%d", conn.Port),
-		fmt.Sprintf("PGUSER=%s", conn.Username),
-		fmt.Sprintf("PGPASSWORD=%s", conn.Password),
-		fmt.Sprintf("PGDATABASE=%s", conn.Database),
+func buildPostgreSQLDumpCommand(ctx context.Context, conn config.Connection, dockerImage string, schemas []string) *exec.Cmd {
+	tool := []string{"pg_dump", "--no-owner", "--no-acl", "-Fc"}
+	for _, s := range schemas {
+		tool = append(tool, "--schema="+s) // "=" form: a schema can't be parsed as an option
 	}
-
-	args := []string{
-		"run",
-		"--rm",
-		"--network", "host",
-	}
-
-	for _, envVar := range env {
-		args = append(args, "-e", envVar)
-	}
-
-	args = append(args, dockerImage, "pg_dump", "--no-owner", "--no-acl", "-Fc")
-	if len(schemas) > 0 {
-		for _, schema := range schemas {
-			args = append(args, "-n", schema)
-		}
-	}
-
-	return exec.Command("docker", args...)
+	return dockerCmd(ctx, dockerImage, nil, pgEnv(conn), tool...)
 }
-
-func buildPostgreSQLRestoreCommand(conn config.Connection, dockerImage string, dumpData []byte) *exec.Cmd {
-	env := []string{
-		fmt.Sprintf("PGHOST=%s", conn.Host),
-		fmt.Sprintf("PGPORT=%d", conn.Port),
-		fmt.Sprintf("PGUSER=%s", conn.Username),
-		fmt.Sprintf("PGPASSWORD=%s", conn.Password),
-		fmt.Sprintf("PGDATABASE=%s", conn.Database),
-	}
-
-	args := []string{
-		"run",
-		"--rm",
-		"--network", "host",
-		"-i",
-	}
-
-	for _, e := range env {
-		args = append(args, "-e", e)
-	}
-
-	args = append(args, dockerImage, "pg_restore", "--no-owner", "--no-acl", "--disable-triggers", "-d", conn.Database)
-
-	cmd := exec.Command("docker", args...)
-	cmd.Stdin = bytes.NewReader(dumpData)
-
-	return cmd
-}
-
-func buildMySQLDumpCommand(conn config.Connection, dockerImage string) *exec.Cmd {
-	args := []string{
-		"run",
-		"--rm",
-		"--network", "host",
-		dockerImage,
-		"mysqldump",
-		"-h", conn.Host,
-		"-P", fmt.Sprintf("%d", conn.Port),
-		"-u", conn.Username,
-		fmt.Sprintf("-p%s", conn.Password),
-		conn.Database,
-	}
-
-	return exec.Command("docker", args...)
-}
-
-func buildMySQLRestoreCommand(conn config.Connection, dockerImage string, dumpData []byte) *exec.Cmd {
-	args := []string{
-		"run",
-		"--rm",
-		"--network", "host",
-		"-i",
-		dockerImage,
-		"mysql",
-		"-h", conn.Host,
-		"-P", fmt.Sprintf("%d", conn.Port),
-		"-u", conn.Username,
-		fmt.Sprintf("-p%s", conn.Password),
-		conn.Database,
-	}
-
-	cmd := exec.Command("docker", args...)
-	cmd.Stdin = bytes.NewReader(dumpData)
-
-	return cmd
-}
-

@@ -26,6 +26,8 @@ func ParseEnvFile(filePath string) (map[string]string, error) {
 			continue
 		}
 
+		line = strings.TrimPrefix(line, "export ")
+
 		// Parse key=value format
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {

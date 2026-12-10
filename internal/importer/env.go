@@ -107,15 +107,7 @@ func (e *EnvImporter) importFromVariables(envMap map[string]string, options EnvI
 		}
 		port = parsedPort
 	} else {
-		// Set default ports based on database type
-		switch options.DatabaseType {
-		case config.TypePostgreSQL:
-			port = 5432
-		case config.TypeMySQL:
-			port = 3306
-		case config.TypeSQLite:
-			port = 0
-		}
+		port = defaultPort(options.DatabaseType)
 	}
 
 	// SQLite doesn't need host/port/username/password
@@ -178,24 +170,15 @@ func parseConnectionString(connString string, defaultType string) (config.Connec
 
 	// Extract host and port
 	if parsedURL.Host != "" {
-		hostParts := strings.Split(parsedURL.Host, ":")
-		conn.Host = hostParts[0]
-		if len(hostParts) > 1 {
-			port, err := strconv.Atoi(hostParts[1])
+		conn.Host = parsedURL.Hostname() // handles IPv6 literals
+		if p := parsedURL.Port(); p != "" {
+			port, err := strconv.Atoi(p)
 			if err != nil {
 				return config.Connection{}, fmt.Errorf("invalid port in connection string: %w", err)
 			}
 			conn.Port = port
 		} else {
-			// Set default ports
-			switch dbType {
-			case config.TypePostgreSQL:
-				conn.Port = 5432
-			case config.TypeMySQL:
-				conn.Port = 3306
-			case config.TypeSQLite:
-				conn.Port = 0
-			}
+			conn.Port = defaultPort(dbType)
 		}
 	}
 
@@ -217,3 +200,13 @@ func parseConnectionString(connString string, defaultType string) (config.Connec
 	return conn, nil
 }
 
+
+func defaultPort(dbType string) int {
+	switch dbType {
+	case config.TypePostgreSQL:
+		return 5432
+	case config.TypeMySQL:
+		return 3306
+	}
+	return 0
+}

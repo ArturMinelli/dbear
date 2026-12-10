@@ -1,42 +1,46 @@
 package transfer
 
 import (
+	"context"
 	"fmt"
 
 	"dbear/internal/config"
 )
 
 func Dump(conn config.Connection, schemas []string) ([]byte, error) {
+	return DumpContext(context.Background(), conn, schemas)
+}
+
+func DumpContext(ctx context.Context, conn config.Connection, schemas []string) ([]byte, error) {
 	switch conn.Type {
 	case config.TypePostgreSQL, config.TypeMySQL:
-		return dumpWithDocker(conn, schemas)
+		image, err := imageFor(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		return DumpDatabaseContext(ctx, conn, image, schemas)
 	case config.TypeSQLite:
-		return DumpSQLite(conn)
+		return DumpSQLiteContext(ctx, conn)
 	default:
 		return nil, fmt.Errorf("unsupported database type for dump: %s", conn.Type)
 	}
 }
 
-func dumpWithDocker(conn config.Connection, schemas []string) ([]byte, error) {
-	version, err := DetectVersion(conn)
+func imageFor(ctx context.Context, conn config.Connection) (string, error) {
+	version, err := DetectVersionContext(ctx, conn)
 	if err != nil {
-		return nil, fmt.Errorf("failed to detect database version: %w", err)
+		return "", fmt.Errorf("failed to detect %s database version: %w", conn.Host, err)
 	}
-
 	image := GetDockerImage(conn.Type, version)
 	if image == "" {
-		return nil, fmt.Errorf("failed to determine docker image for database")
+		return "", fmt.Errorf("failed to determine docker image for database")
 	}
-
-	return DumpDatabase(conn, image, schemas)
+	return image, nil
 }
 
 func DumpFileExtension(connType string) string {
 	if connType == config.TypePostgreSQL {
 		return ".dump"
-	}
-	if connType == config.TypeMySQL || connType == config.TypeSQLite {
-		return ".sql"
 	}
 	return ".sql"
 }

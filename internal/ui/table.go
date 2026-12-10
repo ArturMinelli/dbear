@@ -3,50 +3,34 @@ package ui
 import (
 	"dbear/internal/config"
 	"fmt"
-
-	"github.com/charmbracelet/lipgloss"
-)
-
-var (
-	headerStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240")).
-			Bold(true).
-			MarginBottom(1)
-	nameStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("205")).
-			Bold(true)
-	typeStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("99"))
-	infoStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("244"))
-	itemStyle = lipgloss.NewStyle().
-			MarginLeft(2).
-			MarginBottom(1)
+	"strings"
 )
 
 func DisplayConnectionsList(connections []config.Connection) error {
 	if len(connections) == 0 {
-		fmt.Println("No connections found.")
+		fmt.Println(sBrand.Render(" dbear ") + "  " + sDim.Render("No connections yet. Add one with `dbear connections add` or `dbear import`."))
 		return nil
 	}
 
-	fmt.Println(headerStyle.Render("Database Connections"))
-	fmt.Println()
-
-	for _, conn := range connections {
-		portStr := ""
-		if conn.Port > 0 {
-			portStr = fmt.Sprintf(":%d", conn.Port)
+	w := [3]int{len("NAME"), len("TYPE"), len("HOST")}
+	hosts := make([]string, len(connections))
+	for i, c := range connections {
+		hosts[i] = c.Host
+		if c.Port > 0 {
+			hosts[i] += fmt.Sprintf(":%d", c.Port)
 		}
-		hostDisplay := conn.Host + portStr
-
-		output := itemStyle.Render(
-			nameStyle.Render(conn.Name) + " " +
-				typeStyle.Render("("+conn.Type+")") + "\n" +
-				infoStyle.Render("  Host: "+hostDisplay+" | Database: "+conn.Database),
-		)
-		fmt.Println(output)
+		w[0], w[1], w[2] = max(w[0], len(c.Name)), max(w[1], len(c.Type)), max(w[2], len(hosts[i]))
 	}
+	cell := func(s string, n int) string { return s + strings.Repeat(" ", n-len(s)) }
 
+	var b strings.Builder
+	b.WriteString(sDim.Bold(true).Render(cell("NAME", w[0]) + "  " + cell("TYPE", w[1]) + "  " + cell("HOST", w[2]) + "  DATABASE"))
+	for i, c := range connections {
+		b.WriteString("\n" + sBold.Render(cell(c.Name, w[0])) + "  " + typeTag(c.Type) + strings.Repeat(" ", w[1]-len(c.Type)) +
+			"  " + sDim.Render(cell(hosts[i], w[2])) + "  " + sAccent.Render(c.Database))
+	}
+	fmt.Println(sBrand.Render(" dbear ") + " " + sTitle.Render("Connections") + "  " + sDim.Render(fmt.Sprintf("%d saved", len(connections))))
+	fmt.Println()
+	fmt.Println(sBox.Render(b.String()))
 	return nil
 }

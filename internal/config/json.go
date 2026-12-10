@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -17,11 +19,10 @@ func NewJSONManager(configPath string) *JSONManager {
 }
 
 func (m *JSONManager) Load() (*Config, error) {
-	if _, err := os.Stat(m.configPath); os.IsNotExist(err) {
+	data, err := os.ReadFile(m.configPath)
+	if errors.Is(err, fs.ErrNotExist) {
 		return &Config{Connections: []Connection{}}, nil
 	}
-
-	data, err := os.ReadFile(m.configPath)
 	if err != nil {
 		return nil, err
 	}
@@ -38,9 +39,10 @@ func (m *JSONManager) Load() (*Config, error) {
 	return &config, nil
 }
 
+// Save writes the config (it holds passwords) as 0600 in a 0700 dir, atomically.
 func (m *JSONManager) Save(config *Config) error {
 	dir := filepath.Dir(m.configPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
@@ -49,6 +51,23 @@ func (m *JSONManager) Save(config *Config) error {
 		return err
 	}
 
-	return os.WriteFile(m.configPath, data, 0644)
-}
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp") // CreateTemp is 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
 
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	return os.Rename(tmp.Name(), m.configPath)
+}
