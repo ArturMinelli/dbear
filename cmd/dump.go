@@ -20,7 +20,14 @@ var dumpCmd = &cobra.Command{
 	Use:   "dump",
 	Short: "Dump a database to a file",
 	Long:  "Dump the selected source database to a file. Uses Docker for PostgreSQL/MySQL and native sqlite3 for SQLite.",
+	Args:  agentArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return agentDump(cmd, args)
+		}
+		if err := needTTY(cmd); err != nil {
+			return err
+		}
 		fmt.Println("Loading connections...")
 		manager := connection.NewManager(configManager)
 

@@ -115,3 +115,14 @@ func GetDockerImage(dbType, version string) string {
 	}
 	return ""
 }
+
+// DSN returns the database/sql driver name and DSN for pg/mysql connections.
+func DSN(conn config.Connection) (driver, dsn string, err error) {
+	switch conn.Type {
+	case config.TypePostgreSQL:
+		return "postgres", pgDSN(conn), nil
+	case config.TypeMySQL:
+		return "mysql", mysqlDSN(conn), nil
+	}
+	return "", "", fmt.Errorf("no network DSN for type %q", conn.Type)
+}

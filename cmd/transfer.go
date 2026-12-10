@@ -16,7 +16,14 @@ var transferCmd = &cobra.Command{
 	Use:   "transfer",
 	Short: "Transfer data between databases",
 	Long:  "Transfer data from a source database to a destination database using Docker containers or native tools",
+	Args:  agentArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return agentTransfer(cmd, args)
+		}
+		if err := needTTY(cmd); err != nil {
+			return err
+		}
 		fmt.Println("Loading connections...")
 		manager := connection.NewManager(configManager)
 
